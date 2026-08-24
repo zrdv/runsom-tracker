@@ -1,0 +1,27 @@
+# Keep repository text deterministic on Windows, Linux and macOS.
+* text=auto eol=lf
+
+# Windows launchers need CRLF when checked out.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Shell entry points must stay LF-only on Linux.
+*.sh text eol=lf
+gradlew text eol=lf
+
+# Never attempt line-ending conversion for binary assets and artifacts.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.jar binary
+*.apk binary
+*.aab binary
+*.jks binary
+*.keystore binary
+*.p12 binary
+*.pfx binary
+*.pdf binary

@@ -1,0 +1,11 @@
+{
+  "dart.lineLength": 80,
+  "editor.formatOnSave": true,
+  "files.eol": "\n",
+  "files.insertFinalNewline": true,
+  "files.trimTrailingWhitespace": true,
+  "[dart]": {
+    "editor.defaultFormatter": "dart-code.dart-code",
+    "editor.formatOnSave": true
+  }
+}
