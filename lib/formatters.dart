@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'models/activity_history.dart';
 import 'models/workout.dart';
 import 'theme.dart';
 
@@ -70,6 +71,28 @@ String formatDay(DateTime date) {
 String formatMonth(DateTime date) {
   final local = date.toLocal();
   return '${_monthsTitle[local.month - 1]} ${local.year}';
+}
+
+String formatMonthName(DateTime date) => _monthsTitle[date.toLocal().month - 1];
+
+String formatHistoryDateTime(DateTime date) {
+  final local = date.toLocal();
+  return '${local.day} ${_months[local.month - 1]} · ${formatTime(local)}';
+}
+
+String formatPayout(int kopecks) => '+${formatMoney(kopecks)}';
+
+String formatWalletBalance(int kopecks) {
+  final safe = kopecks.clamp(0, 999999999999);
+  if (safe == 0) return '0 руб.';
+  if (safe < 100) return '$safe коп.';
+  final rubles = safe ~/ 100;
+  final raw = rubles.toString();
+  final parts = <String>[];
+  for (var end = raw.length; end > 0; end -= 3) {
+    parts.add(raw.substring((end - 3).clamp(0, raw.length), end));
+  }
+  return '${parts.reversed.join(' ')} руб.';
 }
 
 String formatTime(DateTime date) {
@@ -176,3 +199,51 @@ Color activityStatusColor(Workout workout) {
   }
   return const Color(0xFF68747C);
 }
+
+String historyOutcomeTitle(ActivityOutcome outcome) => switch (outcome) {
+  ActivityOutcome.processing => 'В обработке',
+  ActivityOutcome.paid => 'Оплачено',
+  ActivityOutcome.notPaid => 'Без выплаты',
+  ActivityOutcome.rejected => 'Отклонено',
+};
+
+String historyOutcomeMessage(ActivityOutcome outcome) => switch (outcome) {
+  ActivityOutcome.processing => 'Активность или выплата ещё обрабатывается.',
+  ActivityOutcome.paid => 'Выплата успешно выполнена.',
+  ActivityOutcome.notPaid =>
+    'Активность принята, но выплата окончательно не состоялась.',
+  ActivityOutcome.rejected => 'Сервер проверил и отклонил активность.',
+};
+
+String? historyReasonText(ActivityOutcome outcome, String? reasonCode) {
+  if (outcome == ActivityOutcome.rejected) {
+    return switch (reasonCode) {
+      'insufficient_duration' => 'Полезная длительность меньше 90 минут',
+      'no_steps' => 'Во время активности не зафиксированы шаги',
+      _ => 'Сервер не указал причину отклонения',
+    };
+  }
+  if (outcome == ActivityOutcome.notPaid) {
+    return switch (reasonCode) {
+      'insufficient_funds' =>
+        'В StorageWallet недостаточно денег; повторной выплаты не будет',
+      'provider_refused' =>
+        'ЮMoney отклонил перевод; повторной выплаты не будет',
+      _ => 'Сервер не указал причину отсутствия выплаты',
+    };
+  }
+  return null;
+}
+
+Color historyOutcomeColor(ActivityOutcome outcome) => switch (outcome) {
+  ActivityOutcome.processing => const Color(0xFF68747C),
+  ActivityOutcome.paid => const Color(0xFF328A37),
+  ActivityOutcome.notPaid || ActivityOutcome.rejected => orange,
+};
+
+Color historyOutcomeSurface(ActivityOutcome outcome) => switch (outcome) {
+  ActivityOutcome.processing => const Color(0xFFE8EBE8),
+  ActivityOutcome.paid => const Color(0xFFE2F3D9),
+  ActivityOutcome.notPaid ||
+  ActivityOutcome.rejected => const Color(0xFFFFE7D4),
+};

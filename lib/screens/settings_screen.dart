@@ -43,7 +43,7 @@ class SettingsScreen extends StatelessWidget {
             ],
             const SizedBox(height: 12),
             const Text(
-              'Полностью обработанные сервером результаты останутся на устройстве.',
+              'Кеш серверной истории и баланса будет удалён. После нового подключения данные загрузятся заново.',
               style: TextStyle(color: Color(0xFF69747A)),
             ),
           ],

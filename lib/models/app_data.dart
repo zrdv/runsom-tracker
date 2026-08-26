@@ -1,3 +1,5 @@
+import 'activity_history.dart';
+import 'wallet_balance.dart';
 import 'workout.dart';
 
 class AppSettings {
@@ -51,24 +53,39 @@ class AppSettings {
 }
 
 class AppData {
-  const AppData({required this.activities, required this.settings});
+  const AppData({
+    required this.activities,
+    required this.settings,
+    this.historyCache = const ActivityHistoryCache(),
+    this.walletCache = const WalletBalanceCache(),
+  });
 
   factory AppData.initial() =>
       const AppData(activities: [], settings: AppSettings());
 
   final List<Workout> activities;
   final AppSettings settings;
+  final ActivityHistoryCache historyCache;
+  final WalletBalanceCache walletCache;
 
-  AppData copyWith({List<Workout>? activities, AppSettings? settings}) =>
-      AppData(
-        activities: activities ?? this.activities,
-        settings: settings ?? this.settings,
-      );
+  AppData copyWith({
+    List<Workout>? activities,
+    AppSettings? settings,
+    ActivityHistoryCache? historyCache,
+    WalletBalanceCache? walletCache,
+  }) => AppData(
+    activities: activities ?? this.activities,
+    settings: settings ?? this.settings,
+    historyCache: historyCache ?? this.historyCache,
+    walletCache: walletCache ?? this.walletCache,
+  );
 
   Map<String, Object?> toJson() => {
-    'schema_version': 2,
+    'schema_version': 4,
     'settings': settings.toJson(),
     'activities': activities.map((item) => item.toJson()).toList(),
+    'history_cache': historyCache.toJson(),
+    'wallet_cache': walletCache.toJson(),
   };
 
   factory AppData.fromJson(Map<String, Object?> json) {
@@ -87,6 +104,12 @@ class AppData {
           .toList(growable: false),
       settings: AppSettings.fromJson(
         Map<String, Object?>.from((json['settings'] as Map?) ?? const {}),
+      ),
+      historyCache: ActivityHistoryCache.fromJson(
+        Map<String, Object?>.from((json['history_cache'] as Map?) ?? const {}),
+      ),
+      walletCache: WalletBalanceCache.fromJson(
+        Map<String, Object?>.from((json['wallet_cache'] as Map?) ?? const {}),
       ),
     );
   }

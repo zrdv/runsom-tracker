@@ -2,6 +2,34 @@ import 'package:flutter/services.dart';
 
 import '../models/workout.dart';
 
+class NativeApiResponse {
+  const NativeApiResponse({
+    required this.httpStatus,
+    required this.body,
+    required this.networkFailure,
+    this.errorCode,
+    this.errorMessage,
+  });
+
+  final int? httpStatus;
+  final String? body;
+  final bool networkFailure;
+  final String? errorCode;
+  final String? errorMessage;
+
+  bool get isSuccess =>
+      httpStatus != null && httpStatus! >= 200 && httpStatus! < 300;
+
+  factory NativeApiResponse.fromMap(Map<Object?, Object?> map) =>
+      NativeApiResponse(
+        httpStatus: (map['httpStatus'] as num?)?.toInt(),
+        body: map['body'] as String?,
+        networkFailure: map['networkFailure'] as bool? ?? false,
+        errorCode: map['errorCode'] as String?,
+        errorMessage: map['errorMessage'] as String?,
+      );
+}
+
 enum ConnectionCheckStatus {
   success,
   invalidAddress,
@@ -115,4 +143,30 @@ class NativeBridge {
 
   Future<String?> disconnectConnection() =>
       _channel.invokeMethod<String>('disconnectConnection');
+
+  Future<NativeApiResponse> fetchActivityHistory({
+    required int page,
+    int pageSize = 20,
+  }) async {
+    final result = await _channel.invokeMapMethod<Object?, Object?>(
+      'fetchActivityHistory',
+      {'page': page, 'pageSize': pageSize},
+    );
+    return NativeApiResponse.fromMap(result ?? const {});
+  }
+
+  Future<NativeApiResponse> fetchActivityDetail(String id) async {
+    final result = await _channel.invokeMapMethod<Object?, Object?>(
+      'fetchActivityDetail',
+      {'id': id},
+    );
+    return NativeApiResponse.fromMap(result ?? const {});
+  }
+
+  Future<NativeApiResponse> fetchWalletBalance() async {
+    final result = await _channel.invokeMapMethod<Object?, Object?>(
+      'fetchWalletBalance',
+    );
+    return NativeApiResponse.fromMap(result ?? const {});
+  }
 }

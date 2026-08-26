@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
 import 'home_screen.dart';
+import 'history_screen.dart';
 import 'settings_screen.dart';
 
 class AppShell extends StatefulWidget {
@@ -21,7 +24,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onControllerChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _showStartupMessage());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _showStartupMessage();
+      _refreshWalletIfVisible();
+    });
   }
 
   void _onControllerChanged() {
@@ -53,7 +59,19 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      widget.controller.refreshFromStorage();
+      unawaited(_refreshAfterResume());
+    }
+  }
+
+  Future<void> _refreshAfterResume() async {
+    await widget.controller.refreshFromStorage();
+    if (_index == 0) await _refreshWalletIfVisible();
+    if (_index == 1) await widget.controller.refreshHistory();
+  }
+
+  Future<void> _refreshWalletIfVisible() async {
+    if (_index == 0 && widget.controller.activeWorkout == null) {
+      await widget.controller.refreshWallet();
     }
   }
 
@@ -68,6 +86,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final pages = [
       HomeScreen(controller: widget.controller),
+      HistoryScreen(controller: widget.controller),
       SettingsScreen(controller: widget.controller),
     ];
     return Scaffold(
@@ -76,12 +95,21 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (value) => setState(() => _index = value),
+        onDestinationSelected: (value) {
+          setState(() => _index = value);
+          if (value == 0) unawaited(_refreshWalletIfVisible());
+          if (value == 1) unawaited(widget.controller.refreshHistory());
+        },
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home_rounded),
             label: 'Главная',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.history_rounded),
+            selectedIcon: Icon(Icons.history_rounded),
+            label: 'История',
           ),
           NavigationDestination(
             icon: Icon(Icons.tune_rounded),

@@ -47,7 +47,85 @@ object RunsomApiSynchronizer {
             }
         }
         root.put("activities", completed)
+        root.remove("history_cache")
+        root.remove("wallet_cache")
         SecureStorage.save(context, root.toString())
+    }
+
+    fun fetchWalletBalance(context: android.content.Context): Map<String, Any?> =
+        authenticatedGet(context, "wallet")
+
+    fun fetchActivityHistory(
+        context: android.content.Context,
+        page: Int,
+        pageSize: Int,
+    ): Map<String, Any?> {
+        if (page < 1 || pageSize !in 1..100) {
+            return mapOf(
+                "httpStatus" to 400,
+                "networkFailure" to false,
+                "errorCode" to "invalid_request",
+                "errorMessage" to "Invalid pagination parameters",
+            )
+        }
+        return authenticatedGet(
+            context,
+            "activities?page=$page&page_size=$pageSize",
+        )
+    }
+
+    fun fetchActivityDetail(
+        context: android.content.Context,
+        id: String,
+    ): Map<String, Any?> {
+        if (!id.matches(Regex("^[0-9a-fA-F-]{36}$"))) {
+            return mapOf(
+                "httpStatus" to 400,
+                "networkFailure" to false,
+                "errorCode" to "invalid_request",
+                "errorMessage" to "Invalid activity ID",
+            )
+        }
+        return authenticatedGet(context, "activities/$id")
+    }
+
+    @Synchronized
+    private fun authenticatedGet(
+        context: android.content.Context,
+        path: String,
+    ): Map<String, Any?> {
+        val root = SecureStorage.load(context)?.let {
+            try { JSONObject(it) } catch (_: Exception) { null }
+        }
+        val settings = root?.optJSONObject("settings")
+        val baseUrl = settings?.optString("server_url")?.trim()?.trimEnd('/').orEmpty()
+        val token = settings?.optString("api_token")?.trim().orEmpty()
+        if (root == null || settings == null || baseUrl.isBlank() || token.isBlank()) {
+            return mapOf(
+                "httpStatus" to 401,
+                "networkFailure" to false,
+                "errorCode" to "unauthorized",
+                "errorMessage" to "Runsom connection is not configured",
+            )
+        }
+
+        val result = request(
+            method = "GET",
+            url = apiUrl(baseUrl, path),
+            body = null,
+            token = token,
+        )
+        if (result.code == 401) {
+            settings.put("is_authorized", false)
+            SecureStorage.save(context, root.toString())
+        }
+        return mapOf(
+            "httpStatus" to result.code.takeIf { it > 0 },
+            "body" to result.json?.toString(),
+            "networkFailure" to result.networkFailure,
+            "errorCode" to result.errorCode,
+            "errorMessage" to result.errorMessage,
+        )
     }
 
     fun checkConnection(baseUrl: String, token: String): Map<String, Any?> {

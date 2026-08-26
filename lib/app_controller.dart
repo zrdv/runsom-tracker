@@ -6,8 +6,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'models/app_data.dart';
+import 'models/activity_history.dart';
+import 'models/wallet_balance.dart';
 import 'models/workout.dart';
 import 'services/native_bridge.dart';
+
+class HistoryRequestException implements Exception {
+  const HistoryRequestException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
 
 class AppController extends ChangeNotifier {
   AppController(this.bridge);
@@ -17,12 +28,42 @@ class AppController extends ChangeNotifier {
   ActiveWorkout? activeWorkout;
   String? startupMessage;
   bool busy = false;
+  bool historyLoading = false;
+  bool historyLoadingMore = false;
+  String? historyError;
+  bool walletLoading = false;
+  String? walletError;
   bool _syncing = false;
+  bool _walletRefreshPending = false;
   Timer? _ticker;
   DateTime _nextSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _fastPollingUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
   bool get isConfigured => data.settings.isConfigured;
+
+  WalletBalance? get walletBalance =>
+      data.walletCache.matchesServer(data.settings.serverUrl)
+      ? data.walletCache.balance
+      : null;
+
+  DateTime? get walletUpdatedAt =>
+      data.walletCache.matchesServer(data.settings.serverUrl)
+      ? data.walletCache.updatedAt
+      : null;
+
+  List<ActivityHistoryItem> get historyActivities =>
+      data.historyCache.matchesServer(data.settings.serverUrl)
+      ? data.historyCache.activities
+      : const [];
+
+  DateTime? get historyUpdatedAt =>
+      data.historyCache.matchesServer(data.settings.serverUrl)
+      ? data.historyCache.updatedAt
+      : null;
+
+  bool get historyHasNext =>
+      data.historyCache.matchesServer(data.settings.serverUrl) &&
+      data.historyCache.hasNext;
 
   List<Workout> get activities {
     final items = [...data.activities];
@@ -68,12 +109,15 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> refreshFromStorage() async {
+    final paidBefore = _paidLocalActivityIds();
     await _loadData();
+    final becamePaid = _hasNewPaidLocalActivity(paidBefore);
     await refreshActiveWorkout();
     final message = await bridge.consumeStartupMessage();
     if (message != null) startupMessage = message;
     notifyListeners();
     if (isConfigured) unawaited(syncNow());
+    if (becamePaid) unawaited(refreshWallet());
   }
 
   Future<void> refreshActiveWorkout() async {
@@ -122,6 +166,12 @@ class AppController extends ChangeNotifier {
         apiToken: normalizedToken,
         isAuthorized: true,
       ),
+      historyCache: data.historyCache.matchesServer(normalizedUrl)
+          ? data.historyCache
+          : const ActivityHistoryCache(),
+      walletCache: data.walletCache.matchesServer(normalizedUrl)
+          ? data.walletCache
+          : const WalletBalanceCache(),
     );
     await _persist();
     notifyListeners();
@@ -135,6 +185,7 @@ class AppController extends ChangeNotifier {
     final raw = await bridge.disconnectConnection();
     if (raw == null || raw.isEmpty) return false;
     data = AppData.fromJson(Map<String, Object?>.from(jsonDecode(raw) as Map));
+    walletError = null;
     notifyListeners();
     return true;
   }
@@ -229,6 +280,8 @@ class AppController extends ChangeNotifier {
 
   Future<void> syncNow() async {
     if (_syncing || !isConfigured || !hasUnfinishedSync) return;
+    final paidBefore = _paidLocalActivityIds();
+    var becamePaid = false;
     _syncing = true;
     notifyListeners();
     try {
@@ -237,6 +290,7 @@ class AppController extends ChangeNotifier {
         data = AppData.fromJson(
           Map<String, Object?>.from(jsonDecode(raw) as Map),
         );
+        becamePaid = _hasNewPaidLocalActivity(paidBefore);
       }
     } on PlatformException {
       // The activity remains on disk and JobScheduler will retry delivery.
@@ -248,8 +302,267 @@ class AppController extends ChangeNotifier {
             : const Duration(seconds: 5),
       );
       notifyListeners();
+      if (becamePaid) unawaited(refreshWallet());
     }
   }
+
+  Future<bool> refreshWallet() async {
+    if (!isConfigured) return false;
+    if (walletLoading) {
+      _walletRefreshPending = true;
+      return false;
+    }
+    final requestedServer = data.settings.serverUrl;
+    walletLoading = true;
+    walletError = null;
+    notifyListeners();
+    try {
+      final response = await bridge.fetchWalletBalance();
+      final json = await _decodeApiResponse(
+        response,
+        notFoundMessage: 'Endpoint баланса не найден. Проверьте версию Runsom.',
+      );
+      final WalletBalance balance;
+      try {
+        balance = WalletBalance.fromJson(json);
+      } on Object {
+        throw const HistoryRequestException(
+          'Сервер вернул баланс в неизвестном формате.',
+        );
+      }
+      if (balance.currency != 'RUB') {
+        throw HistoryRequestException(
+          'Runsom вернул неподдерживаемую валюту: ${balance.currency}.',
+        );
+      }
+      if (!isConfigured || data.settings.serverUrl != requestedServer) {
+        return false;
+      }
+      data = data.copyWith(
+        walletCache: WalletBalanceCache(
+          serverUrl: data.settings.serverUrl,
+          balance: balance,
+          updatedAt: DateTime.now(),
+        ),
+      );
+      await _persist();
+      return true;
+    } on HistoryRequestException catch (error) {
+      walletError = error.message;
+      return false;
+    } finally {
+      walletLoading = false;
+      notifyListeners();
+      if (_walletRefreshPending) {
+        _walletRefreshPending = false;
+        unawaited(refreshWallet());
+      }
+    }
+  }
+
+  Future<void> refreshHistory() async {
+    if (!isConfigured || historyLoading) return;
+    historyLoading = true;
+    historyError = null;
+    notifyListeners();
+    try {
+      final previousOutcomes = {
+        for (final item in historyActivities) item.id: item.outcome,
+      };
+      final page = await _fetchHistoryPage(1);
+      final becamePaid = page.activities.any(
+        (item) =>
+            item.outcome == ActivityOutcome.paid &&
+            previousOutcomes[item.id] != null &&
+            previousOutcomes[item.id] != ActivityOutcome.paid,
+      );
+      final oldItems = historyActivities;
+      final freshIds = page.activities.map((item) => item.id).toSet();
+      final merged = [
+        ...page.activities,
+        ...oldItems.where((item) => !freshIds.contains(item.id)),
+      ];
+      final oldNextPage =
+          data.historyCache.matchesServer(data.settings.serverUrl)
+          ? data.historyCache.nextPage
+          : 1;
+      data = data.copyWith(
+        historyCache: ActivityHistoryCache(
+          serverUrl: data.settings.serverUrl,
+          activities: merged,
+          details: data.historyCache.matchesServer(data.settings.serverUrl)
+              ? data.historyCache.details
+              : const {},
+          updatedAt: DateTime.now(),
+          nextPage: oldNextPage > 1 ? oldNextPage : 2,
+          hasNext: page.hasNext,
+        ),
+      );
+      await _persist();
+      if (becamePaid) unawaited(refreshWallet());
+    } on HistoryRequestException catch (error) {
+      historyError = error.message;
+    } finally {
+      historyLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> loadMoreHistory() async {
+    if (!isConfigured ||
+        historyLoading ||
+        historyLoadingMore ||
+        !historyHasNext) {
+      return;
+    }
+    historyLoadingMore = true;
+    notifyListeners();
+    try {
+      final cache = data.historyCache;
+      final page = await _fetchHistoryPage(cache.nextPage);
+      final ids = cache.activities.map((item) => item.id).toSet();
+      final merged = [
+        ...cache.activities,
+        ...page.activities.where((item) => ids.add(item.id)),
+      ];
+      data = data.copyWith(
+        historyCache: cache.copyWith(
+          activities: merged,
+          updatedAt: DateTime.now(),
+          nextPage: cache.nextPage + 1,
+          hasNext: page.hasNext,
+        ),
+      );
+      historyError = null;
+      await _persist();
+    } on HistoryRequestException catch (error) {
+      historyError = error.message;
+    } finally {
+      historyLoadingMore = false;
+      notifyListeners();
+    }
+  }
+
+  ActivityDetail? cachedActivityDetail(String id) =>
+      data.historyCache.matchesServer(data.settings.serverUrl)
+      ? data.historyCache.details[id]
+      : null;
+
+  Future<ActivityDetail> refreshActivityDetail(String id) async {
+    final previousOutcome =
+        cachedActivityDetail(id)?.outcome ??
+        historyActivities.where((item) => item.id == id).firstOrNull?.outcome;
+    final response = await bridge.fetchActivityDetail(id);
+    final json = await _decodeApiResponse(response);
+    final ActivityDetail detail;
+    try {
+      detail = ActivityDetail.fromJson(json);
+    } on Object {
+      throw const HistoryRequestException(
+        'Сервер вернул подробности в неизвестном формате.',
+      );
+    }
+    final cache = data.historyCache.matchesServer(data.settings.serverUrl)
+        ? data.historyCache
+        : ActivityHistoryCache(serverUrl: data.settings.serverUrl);
+    final details = {...cache.details, detail.id: detail};
+    final activities = cache.activities
+        .map((item) {
+          if (item.id != detail.id) return item;
+          return item.copyWith(
+            outcome: detail.outcome,
+            simulated: detail.simulated,
+            finishedAt: detail.finishedAt ?? item.finishedAt,
+            activeDurationSeconds: detail.activeDurationSeconds > 0
+                ? detail.activeDurationSeconds
+                : item.activeDurationSeconds,
+            paidAmountKopecks: detail.paidAmountKopecks,
+            clearPaidAmount: detail.paidAmountKopecks == null,
+          );
+        })
+        .toList(growable: false);
+    data = data.copyWith(
+      historyCache: cache.copyWith(
+        activities: activities,
+        details: details,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    await _persist();
+    notifyListeners();
+    if (detail.outcome == ActivityOutcome.paid &&
+        previousOutcome != null &&
+        previousOutcome != ActivityOutcome.paid) {
+      unawaited(refreshWallet());
+    }
+    return detail;
+  }
+
+  Future<ActivityHistoryPage> _fetchHistoryPage(int page) async {
+    final response = await bridge.fetchActivityHistory(page: page);
+    final json = await _decodeApiResponse(response);
+    try {
+      return ActivityHistoryPage.fromJson(json);
+    } on Object {
+      throw const HistoryRequestException(
+        'Сервер вернул историю в неизвестном формате.',
+      );
+    }
+  }
+
+  Future<Map<String, Object?>> _decodeApiResponse(
+    NativeApiResponse response, {
+    String? notFoundMessage,
+  }) async {
+    if (response.isSuccess && response.body != null) {
+      try {
+        return Map<String, Object?>.from(jsonDecode(response.body!) as Map);
+      } on FormatException {
+        throw const HistoryRequestException(
+          'Сервер вернул ответ в неизвестном формате.',
+        );
+      }
+    }
+    if (response.httpStatus == 401) {
+      await _loadData();
+      notifyListeners();
+      throw const HistoryRequestException(
+        'API-токен больше не принимается сервером.',
+      );
+    }
+    if (response.httpStatus == 404) {
+      throw HistoryRequestException(
+        notFoundMessage ??
+            'Активность не найдена или версия Runsom несовместима.',
+      );
+    }
+    if (response.networkFailure || response.httpStatus == null) {
+      throw const HistoryRequestException(
+        'Нет связи с сервером. Показаны сохранённые данные.',
+      );
+    }
+    if (response.httpStatus case final status? when status >= 500) {
+      throw const HistoryRequestException(
+        'Runsom временно недоступен. Показаны сохранённые данные.',
+      );
+    }
+    throw HistoryRequestException(
+      response.errorMessage?.trim().isNotEmpty == true
+          ? 'Сервер отклонил запрос: ${response.errorMessage}'
+          : 'Не удалось получить данные с сервера.',
+    );
+  }
+
+  Set<String> _paidLocalActivityIds() => data.activities
+      .where((item) => item.payoutStatus == PayoutStatus.succeeded)
+      .map((item) => item.id)
+      .toSet();
+
+  bool _hasNewPaidLocalActivity(Set<String> previous) => data.activities.any(
+    (item) =>
+        item.payoutStatus == PayoutStatus.succeeded &&
+        !previous.contains(item.id),
+  );
 
   Future<void> _pollIfNeeded() async {
     if (!hasPollableSync || DateTime.now().isBefore(_nextSyncAt)) return;

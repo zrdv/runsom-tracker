@@ -114,6 +114,31 @@ class MainActivity : FlutterActivity() {
                         }.start()
                     }
                 }
+                "fetchActivityHistory" -> {
+                    val page = call.argument<Number>("page")?.toInt() ?: 1
+                    val pageSize = call.argument<Number>("pageSize")?.toInt() ?: 20
+                    Thread {
+                        val response = RunsomApiSynchronizer.fetchActivityHistory(
+                            this,
+                            page,
+                            pageSize,
+                        )
+                        runOnUiThread { result.success(response) }
+                    }.start()
+                }
+                "fetchActivityDetail" -> {
+                    val id = call.argument<String>("id")?.trim().orEmpty()
+                    Thread {
+                        val response = RunsomApiSynchronizer.fetchActivityDetail(this, id)
+                        runOnUiThread { result.success(response) }
+                    }.start()
+                }
+                "fetchWalletBalance" -> {
+                    Thread {
+                        val response = RunsomApiSynchronizer.fetchWalletBalance(this)
+                        runOnUiThread { result.success(response) }
+                    }.start()
+                }
                 else -> result.notImplemented()
             }
         } catch (exception: Exception) {
