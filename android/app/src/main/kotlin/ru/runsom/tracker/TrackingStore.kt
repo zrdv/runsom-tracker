@@ -2,6 +2,7 @@ package ru.runsom.tracker
 
 import android.content.Context
 import android.os.SystemClock
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
@@ -31,6 +32,7 @@ object TrackingStore {
             .putInt("detectorSinceCounter", 0)
             .putInt("motionSeconds", 0)
             .putLong("heartbeatElapsedMs", nowElapsed)
+            .putInt("bootCount", currentBootCount(context))
             .putLong("lastMotionSecond", -1L)
             .putBoolean("motionInBucket", false)
             .commit()
@@ -194,6 +196,26 @@ object TrackingStore {
         prefs(context).edit().putLong("heartbeatElapsedMs", SystemClock.elapsedRealtime()).apply()
     }
 
+    /**
+     * BOOT_COMPLETED alone is not sufficient proof of a physical reboot on
+     * heavily customised Android builds. Compare the boot session captured at
+     * workout start and fall back to the monotonic clock for records created by
+     * older app versions.
+     */
+    fun wasDeviceRebooted(context: Context): Boolean {
+        val p = prefs(context)
+        val storedBootCount = p.getInt("bootCount", unknownBootCount)
+        val bootCount = currentBootCount(context)
+        if (storedBootCount != unknownBootCount && bootCount != unknownBootCount) {
+            return storedBootCount != bootCount
+        }
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val startedElapsed = p.getLong("startedElapsedMs", nowElapsed)
+        val heartbeatElapsed = p.getLong("heartbeatElapsedMs", startedElapsed)
+        return nowElapsed < startedElapsed || nowElapsed < heartbeatElapsed
+    }
+
     fun recordRestartGap(context: Context) {
         val p = prefs(context)
         val heartbeat = p.getLong("heartbeatElapsedMs", 0L)
@@ -230,4 +252,16 @@ object TrackingStore {
 
     private fun isoDate(milliseconds: Long): String =
         java.time.Instant.ofEpochMilli(milliseconds).atZone(java.time.ZoneId.systemDefault()).toOffsetDateTime().toString()
+
+    private fun currentBootCount(context: Context): Int = try {
+        Settings.Global.getInt(
+            context.contentResolver,
+            Settings.Global.BOOT_COUNT,
+            unknownBootCount,
+        )
+    } catch (_: SecurityException) {
+        unknownBootCount
+    }
+
+    private const val unknownBootCount = -1
 }
